@@ -83,6 +83,33 @@ function validate(form: FormState): FormErrors {
   return errors;
 }
 
+// Vercel rejects request bodies over ~4.5 MB, so large photos are shrunk in the browser.
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+
+async function shrinkImage(file: File): Promise<File> {
+  if (file.size <= MAX_UPLOAD_BYTES) return file;
+  // Redrawing a GIF would drop its animation
+  if (file.type === "image/gif") throw new Error("GIF is too large. Use one under 4 MB.");
+
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, 2000 / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+
+  const toBlob = (type: string) =>
+    new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, type, 0.85));
+  let blob = await toBlob("image/webp");
+  // Browsers without WebP encoding return PNG instead
+  if (blob?.type !== "image/webp") blob = await toBlob("image/jpeg");
+  if (!blob || blob.size > MAX_UPLOAD_BYTES) throw new Error("Photo is too large. Use one under 4 MB.");
+
+  const ext = blob.type === "image/webp" ? "webp" : "jpg";
+  return new File([blob], file.name.replace(/\.[^.]+$/, "") + "." + ext, { type: blob.type });
+}
+
 export default function ProductsAdminClient({ products: initial }: { products: Product[] }) {
   const [products, setProducts] = useState(initial);
   const [modalOpen, setModalOpen] = useState(false);
@@ -129,10 +156,11 @@ export default function ProductsAdminClient({ products: initial }: { products: P
     setUploading(true);
     try {
       const fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", await shrinkImage(file));
       const res = await fetch("/api/admin/upload", { method: "POST", body: fd });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error ?? "Upload failed");
+      // Platform errors (such as 413) are plain text, not JSON
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error ?? `Upload failed (${res.status})`);
       setForm((f) => ({ ...f, imageUrl: data.url }));
       setErrors((prev) => ({ ...prev, imageUrl: undefined }));
     } catch (err) {

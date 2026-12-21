@@ -5,7 +5,7 @@ import path from "path";
 import fs from "fs/promises";
 import crypto from "crypto";
 
-const MAX_MB = 10;
+const MAX_MB = 4.5; // Vercel rejects larger request bodies anyway
 
 // Detect the real type from file bytes — never trust client-supplied type or filename.
 function sniffImage(b: Buffer): { mime: string; ext: string } | null {
