@@ -4,11 +4,17 @@ import bcrypt from "bcryptjs";
 const prisma = new PrismaClient();
 
 async function main() {
-  const passwordHash = await bcrypt.hash("admin123", 12);
+  // Admin credentials come from env — never hard-code a password.
+  const adminEmail = process.env.ADMIN_LOGIN_EMAIL?.toLowerCase().trim();
+  const adminPassword = process.env.ADMIN_PASSWORD;
+  if (!adminEmail || !adminPassword || adminPassword.length < 12) {
+    throw new Error("Set ADMIN_LOGIN_EMAIL and ADMIN_PASSWORD (min 12 chars) before seeding.");
+  }
+  const passwordHash = await bcrypt.hash(adminPassword, 12);
   await prisma.admin.upsert({
-    where: { email: "admin@plasterandbloom.com" },
-    update: {},
-    create: { email: "admin@plasterandbloom.com", passwordHash },
+    where: { email: adminEmail },
+    update: { passwordHash },
+    create: { email: adminEmail, passwordHash },
   });
 
   const products = [

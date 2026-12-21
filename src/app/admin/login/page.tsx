@@ -50,7 +50,7 @@ export default function AdminLoginPage() {
           <Input
             label="Email"
             type="email"
-            placeholder="admin@plasterandbloom.com"
+            placeholder="Email address"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             autoComplete="email"

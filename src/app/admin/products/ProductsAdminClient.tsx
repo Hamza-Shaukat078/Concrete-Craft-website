@@ -231,7 +231,7 @@ export default function ProductsAdminClient({ products: initial }: { products: P
     setErrors((prev) => ({ ...prev, imageUrl: undefined }));
   };
 
-  const isValidImageUrl = form.imageUrl.trim().length > 0;
+  const isValidImageUrl = /^(https?:\/\/[^\s/]+\.[^\s/]+|\/)\S*$/.test(form.imageUrl.trim());
 
   const parsePosition = (pos: string) => {
     if (!pos || pos === "center") return { x: 50, y: 50 };
@@ -446,7 +446,7 @@ export default function ProductsAdminClient({ products: initial }: { products: P
                   title="Click to set the image focal point"
                 >
                   <Image
-                    src={previewUrl ?? form.imageUrl}
+                    src={previewUrl ?? form.imageUrl.trim()}
                     alt="Preview"
                     fill
                     className="object-cover"

@@ -2,80 +2,81 @@ import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { sendCustomerConfirmation, sendAdminNotification } from "@/lib/email";
+import { rateLimit, getClientIp } from "@/lib/rateLimit";
+import { cleanEmail, cleanNum, cleanPhone, cleanStr } from "@/lib/validate";
+import { getDiscountedPrice } from "@/lib/utils";
 
-interface OrderItemInput {
-  productId: string;
-  quantity: number;
-  priceAtTime: number;
-}
-
-// Simple in-memory rate limiter — upgrade to Upstash Redis for production scale
-const rateLimitMap = new Map<string, { count: number; ts: number }>();
-const WINDOW_MS = 60 * 1000;
-const MAX_REQUESTS = 5;
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const entry = rateLimitMap.get(ip);
-  if (!entry || now - entry.ts > WINDOW_MS) {
-    rateLimitMap.set(ip, { count: 1, ts: now });
-    return false;
-  }
-  if (entry.count >= MAX_REQUESTS) return true;
-  entry.count++;
-  return false;
-}
+class OrderError extends Error {}
 
 export async function POST(req: NextRequest) {
-  const ip = req.headers.get("x-forwarded-for") ?? req.headers.get("x-real-ip") ?? "unknown";
-
-  if (isRateLimited(ip)) {
+  // 5 orders / IP / minute
+  if (await rateLimit(`order:${getClientIp(req.headers)}`, 5, 60 * 1000)) {
     return NextResponse.json({ error: "Too many requests. Try again in a minute." }, { status: 429 });
   }
 
+  let body: Record<string, unknown>;
   try {
-    const body = await req.json();
-    const { customerName, customerEmail, customerPhone, address, city, notes, items, totalAmount } = body;
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "Invalid request" }, { status: 400 });
+  }
 
-    if (!customerName || !customerEmail || !customerPhone || !address || !city || !items?.length) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
+  const customerName = cleanStr(body.customerName, 2, 100);
+  const customerEmail = cleanEmail(body.customerEmail);
+  const customerPhone = cleanPhone(body.customerPhone);
+  const address = cleanStr(body.address, 5, 300);
+  const city = cleanStr(body.city, 2, 100);
+  const notes = body.notes ? cleanStr(body.notes, 0, 500) : null;
+
+  if (!customerName || !customerEmail || !customerPhone || !address || !city) {
+    return NextResponse.json({ error: "Please check your name, email, phone, address and city" }, { status: 400 });
+  }
+
+  // Items: validated, merged by productId. Client-sent prices/totals are IGNORED.
+  if (!Array.isArray(body.items) || body.items.length === 0 || body.items.length > 30) {
+    return NextResponse.json({ error: "Invalid cart" }, { status: 400 });
+  }
+  const wanted = new Map<string, number>();
+  for (const raw of body.items) {
+    const productId = typeof raw?.productId === "string" ? raw.productId : null;
+    const qty = cleanNum(raw?.quantity, 1, 20, true);
+    if (!productId || productId.length > 50 || qty === null) {
+      return NextResponse.json({ error: "Invalid cart" }, { status: 400 });
     }
+    wanted.set(productId, (wanted.get(productId) ?? 0) + qty);
+  }
 
+  try {
     const order = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      for (const item of items as OrderItemInput[]) {
-        const product = await tx.product.findUnique({ where: { id: item.productId } });
-        if (!product || product.stock < item.quantity) {
-          throw new Error(`Insufficient stock for product ${item.productId}`);
-        }
-        await tx.product.update({
-          where: { id: item.productId },
-          data: { stock: { decrement: item.quantity } },
+      let total = 0;
+      const lines: { productId: string; quantity: number; priceAtTime: number }[] = [];
+
+      for (const [productId, quantity] of wanted) {
+        const product = await tx.product.findUnique({ where: { id: productId } });
+        if (!product) throw new OrderError("A product in your cart is no longer available");
+
+        // Atomic: only decrements if enough stock remains (no oversell under concurrency)
+        const res = await tx.product.updateMany({
+          where: { id: productId, stock: { gte: quantity } },
+          data: { stock: { decrement: quantity } },
         });
+        if (res.count === 0) throw new OrderError(`Not enough stock for "${product.name}"`);
+
+        const price = getDiscountedPrice(product.price, product.discountPercent);
+        total += price * quantity;
+        lines.push({ productId, quantity, priceAtTime: price });
       }
 
       return tx.order.create({
         data: {
-          customerName, customerEmail, customerPhone,
-          address, city, totalAmount, notes,
-          items: {
-            create: (items as OrderItemInput[]).map((i) => ({
-              productId: i.productId,
-              quantity: i.quantity,
-              priceAtTime: i.priceAtTime,
-            })),
-          },
+          customerName, customerEmail, customerPhone, address, city, notes,
+          totalAmount: total,
+          items: { create: lines },
         },
         include: { items: { include: { product: { select: { name: true } } } } },
       });
     });
 
-    const emailItems = order.items.map((i) => ({
-      productName: i.product.name,
-      quantity: i.quantity,
-      priceAtTime: i.priceAtTime,
-    }));
-
-    // Send emails fire-and-forget (don't block response)
     const emailPayload = {
       orderId: order.id,
       customerName: order.customerName,
@@ -85,17 +86,22 @@ export async function POST(req: NextRequest) {
       city: order.city,
       totalAmount: order.totalAmount,
       notes: order.notes,
-      items: emailItems,
+      items: order.items.map((i) => ({
+        productName: i.product.name,
+        quantity: i.quantity,
+        priceAtTime: i.priceAtTime,
+      })),
     };
 
-    Promise.all([
-      sendCustomerConfirmation(emailPayload),
-      sendAdminNotification(emailPayload),
-    ]).catch(() => {});
+    // Fire-and-forget (don't block the response)
+    Promise.all([sendCustomerConfirmation(emailPayload), sendAdminNotification(emailPayload)]).catch(() => {});
 
     return NextResponse.json({ orderId: order.id }, { status: 201 });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Failed to create order";
-    return NextResponse.json({ error: msg }, { status: 400 });
+    if (err instanceof OrderError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
+    console.error("Order failed:", err);
+    return NextResponse.json({ error: "Failed to create order" }, { status: 500 });
   }
 }

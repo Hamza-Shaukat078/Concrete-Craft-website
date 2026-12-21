@@ -83,7 +83,6 @@ export default function ReviewsSection({ initial }: { initial: Review[] }) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Failed");
-      setReviews((prev) => [data, ...prev]);
       setSubmitted(true);
       setFormOpen(false);
       setForm({ name: "", rating: 5, comment: "" });
@@ -140,7 +139,7 @@ export default function ReviewsSection({ initial }: { initial: Review[] }) {
                 exit={{ opacity: 0 }}
                 className="mb-4 px-4 py-3 rounded-xl bg-[#8a9e7e]/20 border border-[#8a9e7e]/30 text-[#8a9e7e] text-sm text-center"
               >
-                Thank you for your review!
+                Thank you! Your review will appear once approved.
               </motion.div>
             )}
           </AnimatePresence>

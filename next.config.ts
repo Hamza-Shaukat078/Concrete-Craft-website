@@ -1,6 +1,27 @@
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV !== "production";
+
+// Content-Security-Policy. 'unsafe-inline' is required by Next.js inline bootstrap scripts
+// (no nonce setup); everything else is locked to known origins.
+const csp = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https://res.cloudinary.com https://images.unsplash.com https://i.pravatar.cc",
+  "connect-src 'self'" + (isDev ? " ws: wss:" : ""),
+  "worker-src 'self' blob:",
+  "media-src 'self' blob:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 const securityHeaders = [
+  { key: "Content-Security-Policy", value: csp },
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
   // Block the site from being embedded in iframes (clickjacking protection)
   { key: "X-Frame-Options", value: "DENY" },
   // Prevent MIME-type sniffing
@@ -28,6 +49,7 @@ const nextConfig: NextConfig = {
       },
     ],
   },
+  poweredByHeader: false,
   // Silence Prisma edge-runtime warning in Next.js dev
   serverExternalPackages: ["@prisma/client", "prisma"],
 

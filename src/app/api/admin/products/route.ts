@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { Category } from "@prisma/client";
+import { cleanImageUrl, cleanNum, cleanStr } from "@/lib/validate";
 
 export async function GET() {
   const session = await getServerSession(authOptions);
@@ -22,25 +23,26 @@ export async function POST(req: NextRequest) {
 
   try {
     const body = await req.json();
-    const { name, description, price, category, imageUrl, imagePosition, color, stock, featured, discountPercent } = body;
 
-    if (!name || !description || !price || !category || !imageUrl) {
-      return NextResponse.json({ error: "Missing required fields" }, { status: 400 });
-    }
+    const name = cleanStr(body.name, 1, 120);
+    const description = cleanStr(body.description, 1, 2000);
+    const price = cleanNum(body.price, 1, 10_000_000);
+    const imageUrl = cleanImageUrl(body.imageUrl);
+    const stock = cleanNum(body.stock ?? 0, 0, 100_000, true);
+    const discount = cleanNum(body.discountPercent ?? 0, 0, 100, true);
+    const color = body.color ? cleanStr(body.color, 1, 50) : null;
+    const imagePosition = body.imagePosition ? cleanStr(body.imagePosition, 1, 50) : "center";
 
-    if (!Object.values(Category).includes(category)) {
+    if (!name || !description || price === null || !imageUrl)
+      return NextResponse.json({ error: "Missing or invalid fields (name, description, price, image)" }, { status: 400 });
+    if (!Object.values(Category).includes(body.category))
       return NextResponse.json({ error: "Invalid category" }, { status: 400 });
-    }
-
-    const discount = discountPercent !== undefined ? Number(discountPercent) : 0;
-    if (Number.isNaN(discount) || discount < 0 || discount > 100) {
-      return NextResponse.json({ error: "Discount must be between 0 and 100" }, { status: 400 });
-    }
+    if (stock === null) return NextResponse.json({ error: "Invalid stock" }, { status: 400 });
+    if (discount === null) return NextResponse.json({ error: "Discount must be 0–100" }, { status: 400 });
 
     // Same name as an existing product = another colour of the same item.
-    // Group them so the storefront can offer a colour switcher.
     const sibling = await prisma.product.findFirst({
-      where: { name: { equals: name.trim(), mode: "insensitive" } },
+      where: { name: { equals: name, mode: "insensitive" } },
     });
 
     let variantGroup: string | undefined;
@@ -53,16 +55,10 @@ export async function POST(req: NextRequest) {
 
     const product = await prisma.product.create({
       data: {
-        name,
-        description,
-        price: Number(price),
-        category,
-        imageUrl,
+        name, description, price, category: body.category, imageUrl,
         imagePosition: imagePosition || "center",
-        color: color?.trim() || null,
-        variantGroup,
-        stock: Number(stock) ?? 0,
-        featured: !!featured,
+        color, variantGroup, stock,
+        featured: body.featured === true,
         discountPercent: discount,
       },
     });
